@@ -1,13 +1,13 @@
 blueprint:
   domain: automation
-  name: Danfoss Ally Ext Temp Z2M v2.18
+  name: eTRV Ext Temp Z2M v2.18
   description: >
-    Updates Danfoss Ally TRV external temperature via Zigbee2MQTT.
+    Updates Danfoss Ally eTRV, Hive eTRV external temperature via Zigbee2MQTT.
     Small changes (≥0.1°C) respect radiator cover state and min_update_minutes.
-    Large changes (≥0.5°C) are sent immediately. Timer fallback included.
+    Large changes (≥0.5°C) are sent immediately.
   input:
-    ally_device:
-      name: Ally TRV Device
+    etrv_device:
+      name: eTRV Device
       description: Temperature will be sent to this device.
       selector:
         device:
@@ -34,7 +34,7 @@ blueprint:
   source_url: https://gist.github.com/MSL-DA/1e596489d8c659e5d471f5b90ef82771
 
 variables:
-  device: !input ally_device
+  device: !input etrv_device
   temp_sensor_id: !input temp_sensor_id
 
   radiator_covered_state: >
