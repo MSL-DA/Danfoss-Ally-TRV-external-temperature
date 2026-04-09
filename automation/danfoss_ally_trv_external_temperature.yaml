@@ -1,0 +1,134 @@
+blueprint:
+  domain: automation
+  name: Danfoss Ally Ext Temp Z2M v2.18
+  description: >
+    Updates Danfoss Ally TRV external temperature via Zigbee2MQTT.
+    Small changes (≥0.1°C) respect radiator cover state and min_update_minutes.
+    Large changes (≥0.5°C) are sent immediately. Timer fallback included.
+  input:
+    ally_device:
+      name: Ally TRV Device
+      description: Temperature will be sent to this device.
+      selector:
+        device:
+          entity:
+            - domain: climate
+          multiple: false
+    temp_sensor_id:
+      name: External Temperature Sensor
+      description: External sensor from which the temperature will be read.
+      selector:
+        entity:
+          domain: sensor
+          device_class: temperature
+          multiple: false
+          reorder: false
+    max_update_timer_id:
+      name: Timer entity
+      description: Timer that enforces the maximum update interval. Use separate timer for each automation.
+      selector:
+        entity:
+          domain: timer
+          multiple: false
+          reorder: false
+  source_url: https://gist.github.com/MSL-DA/1e596489d8c659e5d471f5b90ef82771
+
+variables:
+  device: !input ally_device
+  temp_sensor_id: !input temp_sensor_id
+
+  radiator_covered_state: >
+    {{
+      states(
+        device_entities(device)
+        | select('match', '.*radiator_covered$')
+        | first
+      )
+    }}
+
+  last_sent_entity: >
+    {{
+      device_entities(device)
+      | select('search', 'number.*_external_measured_room_sensor')
+      | list
+      | first
+    }}
+
+  min_update_minutes: >
+    {% if radiator_covered_state == 'off' %}30{% elif radiator_covered_state == 'on' %}5{% endif %}
+
+  max_update_minutes: >
+    {% if radiator_covered_state == 'off' %}180{% elif radiator_covered_state == 'on' %}30{% endif %}
+
+  current_temp: "{{ states(temp_sensor_id) | float(0) }}"
+  last_sent_temp: "{{ (states(last_sent_entity) | float(0)) / 100 }}"
+  temp_diff: "{{ (current_temp - last_sent_temp) | abs }}"
+
+triggers:
+  - trigger: state
+    entity_id: !input temp_sensor_id
+    id: temp_change
+
+  - trigger: event
+    event_type: timer.finished
+    event_data:
+      entity_id: !input max_update_timer_id
+    id: timer_finished
+
+conditions:
+  - condition: template
+    value_template: "{{ radiator_covered_state in ['on', 'off'] }}"
+
+  - condition: template
+    value_template: "{{ states(temp_sensor_id) not in ['unknown', 'unavailable'] }}"
+
+  - condition: template
+    value_template: "{{ last_sent_entity not in [none, ''] }}"
+
+  - condition: or
+    conditions:
+      - condition: and
+        conditions:
+          - condition: trigger
+            id: temp_change
+          - condition: template
+            value_template: "{{ temp_diff >= 0.5 }}"
+
+      - condition: and
+        conditions:
+          - condition: trigger
+            id: temp_change
+          - condition: template
+            value_template: "{{ radiator_covered_state in ['on', 'off'] }}"
+          - condition: template
+            value_template: >
+              {% set last_trigger = state_attr(this.entity_id, 'last_triggered') %}
+              {% set min_time_ok = last_trigger is none or now() - last_trigger > timedelta(minutes=min_update_minutes | int(0)) %}
+              {{ temp_diff >= 0.1 and min_time_ok }}
+
+      - condition: and
+        conditions:
+          - condition: trigger
+            id: timer_finished
+          - condition: state
+            entity_id: !input max_update_timer_id
+            state: idle
+
+actions:
+  - action: mqtt.publish
+    data:
+      topic: "zigbee2mqtt/{{ device_attr(device, 'name') }}/set/external_measured_room_sensor"
+      payload: "{{ (current_temp * 100) | round(0) | int }}"
+
+  - action: timer.start
+    target:
+      entity_id: !input max_update_timer_id
+    data:
+      duration: >
+        {% set minutes = max_update_minutes | int(0) %}
+        {% set hours = minutes // 60 %}
+        {% set mins = minutes % 60 %}
+        {{ "%02d:%02d:00" | format(hours, mins) }}
+
+mode: single
+max_exceeded: silent
