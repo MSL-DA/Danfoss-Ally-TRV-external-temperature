@@ -1,5 +1,5 @@
-# Update Danfoss Ally eTRV and HIVE eTRV external temperature
-Updates Danfoss Ally TRV and HIVE eTRV external temperature via Zigbee2MQTT
+# Update Danfoss Ally eTRV and Hive eTRV external temperature
+Updates Danfoss Ally TRV and Hive eTRV external temperature via Zigbee2MQTT
 
 Small changes (≥0.1°C) respect radiator cover state and min_update_minutes. Large changes (≥0.5°C) are sent immediately.
 
