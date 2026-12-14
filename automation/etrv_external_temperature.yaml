@@ -1,26 +1,31 @@
 blueprint:
   domain: automation
-  name: eTRV Ext Temp Z2M v2.18
+  name: Danfoss Ally Ext Temp Z2M v2.20
   description: >
-    Updates Danfoss Ally eTRV, Hive eTRV external temperature via Zigbee2MQTT.
+    Updates Danfoss Ally TRV external temperature via Zigbee2MQTT.
     Small changes (≥0.1°C) respect radiator cover state and min_update_minutes.
     Large changes (≥0.5°C) are sent immediately.
+    The max-interval timer chain is kept alive if entities are temporarily
+    unavailable, and is restarted on Home Assistant startup.
   input:
-    etrv_device:
-      name: eTRV Device
+    ally_device:
+      name: Ally TRV Device
       description: Temperature will be sent to this device.
       selector:
         device:
           entity:
-            - domain: climate
+            - domain:
+                - climate
           multiple: false
     temp_sensor_id:
       name: External Temperature Sensor
       description: External sensor from which the temperature will be read.
       selector:
         entity:
-          domain: sensor
-          device_class: temperature
+          domain:
+            - sensor
+          device_class:
+            - temperature
           multiple: false
           reorder: false
     max_update_timer_id:
@@ -28,13 +33,14 @@ blueprint:
       description: Timer that enforces the maximum update interval. Use separate timer for each automation.
       selector:
         entity:
-          domain: timer
+          domain:
+            - timer
           multiple: false
           reorder: false
   source_url: https://gist.github.com/MSL-DA/1e596489d8c659e5d471f5b90ef82771
 
 variables:
-  device: !input etrv_device
+  device: !input ally_device
   temp_sensor_id: !input temp_sensor_id
 
   radiator_covered_state: >
@@ -58,7 +64,7 @@ variables:
     {% if radiator_covered_state == 'off' %}30{% elif radiator_covered_state == 'on' %}5{% endif %}
 
   max_update_minutes: >
-    {% if radiator_covered_state == 'off' %}180{% elif radiator_covered_state == 'on' %}30{% endif %}
+    {% if radiator_covered_state == 'off' %}175{% elif radiator_covered_state == 'on' %}30{% endif %}
 
   current_temp: "{{ states(temp_sensor_id) | float(0) }}"
   last_sent_temp: "{{ (states(last_sent_entity) | float(0)) / 100 }}"
@@ -75,25 +81,14 @@ triggers:
       entity_id: !input max_update_timer_id
     id: timer_finished
 
+  - trigger: homeassistant
+    event: start
+    id: ha_start
+
 conditions:
-  - condition: template
-    value_template: "{{ radiator_covered_state in ['on', 'off'] }}"
-
-  - condition: template
-    value_template: "{{ states(temp_sensor_id) not in ['unknown', 'unavailable'] }}"
-
-  - condition: template
-    value_template: "{{ last_sent_entity not in [none, ''] }}"
-
   - condition: or
     conditions:
-      - condition: and
-        conditions:
-          - condition: trigger
-            id: temp_change
-          - condition: template
-            value_template: "{{ temp_diff >= 0.5 }}"
-
+      # Temperature change: original validation + original A/B logic
       - condition: and
         conditions:
           - condition: trigger
@@ -101,11 +96,25 @@ conditions:
           - condition: template
             value_template: "{{ radiator_covered_state in ['on', 'off'] }}"
           - condition: template
-            value_template: >
-              {% set last_trigger = state_attr(this.entity_id, 'last_triggered') %}
-              {% set min_time_ok = last_trigger is none or now() - last_trigger > timedelta(minutes=min_update_minutes | int(0)) %}
-              {{ temp_diff >= 0.1 and min_time_ok }}
+            value_template: "{{ states(temp_sensor_id) not in ['unknown', 'unavailable'] }}"
+          - condition: template
+            value_template: "{{ last_sent_entity not in [none, ''] }}"
+          - condition: or
+            conditions:
+              - condition: template
+                value_template: "{{ temp_diff >= 0.5 }}"
 
+              - condition: and
+                conditions:
+                  - condition: template
+                    value_template: "{{ radiator_covered_state in ['on', 'off'] }}"
+                  - condition: template
+                    value_template: >
+                      {% set last_trigger = state_attr(this.entity_id, 'last_triggered') %}
+                      {% set min_time_ok = last_trigger is none or now() - last_trigger > timedelta(minutes=min_update_minutes | int(0)) %}
+                      {{ temp_diff >= 0.1 and min_time_ok }}
+
+      # Timer finished: validation moved to actions so the chain never stops
       - condition: and
         conditions:
           - condition: trigger
@@ -114,21 +123,40 @@ conditions:
             entity_id: !input max_update_timer_id
             state: idle
 
-actions:
-  - action: mqtt.publish
-    data:
-      topic: "zigbee2mqtt/{{ device_attr(device, 'name') }}/set/external_measured_room_sensor"
-      payload: "{{ (current_temp * 100) | round(0) | int }}"
+      # Home Assistant startup: restart the chain
+      - condition: trigger
+        id: ha_start
 
-  - action: timer.start
-    target:
-      entity_id: !input max_update_timer_id
-    data:
-      duration: >
-        {% set minutes = max_update_minutes | int(0) %}
-        {% set hours = minutes // 60 %}
-        {% set mins = minutes % 60 %}
-        {{ "%02d:%02d:00" | format(hours, mins) }}
+actions:
+  - if:
+      - condition: template
+        value_template: "{{ radiator_covered_state in ['on', 'off'] }}"
+      - condition: template
+        value_template: "{{ states(temp_sensor_id) not in ['unknown', 'unavailable'] }}"
+      - condition: template
+        value_template: "{{ last_sent_entity not in [none, ''] }}"
+    then:
+      - action: mqtt.publish
+        data:
+          topic: "zigbee2mqtt/{{ device_attr(device, 'name') }}/set/external_measured_room_sensor"
+          payload: "{{ (current_temp * 100) | round(0) | int }}"
+
+      - action: timer.start
+        target:
+          entity_id: !input max_update_timer_id
+        data:
+          duration: >
+            {% set minutes = max_update_minutes | int(0) %}
+            {% set hours = minutes // 60 %}
+            {% set mins = minutes % 60 %}
+            {{ "%02d:%02d:00" | format(hours, mins) }}
+    else:
+      # Entities not ready (e.g. right after startup or MQTT outage): retry later
+      - action: timer.start
+        target:
+          entity_id: !input max_update_timer_id
+        data:
+          duration: "00:05:00"
 
 mode: single
 max_exceeded: silent
